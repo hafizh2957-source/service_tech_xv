@@ -16,6 +16,7 @@
 const API_BASE = "http://localhost:3000/api";
 const LOCAL_DB_KEY = "techkeliling_vscode_db_v1";
 const SESSION_KEY = "techkeliling_vscode_session_v1";
+const CART_KEY = "techkeliling_vscode_cart_v1";
 
 const CATEGORIES = ["Semua Layanan", "Servis Laptop", "Upgrade", "Sparepart", "Jaringan", "Kantor"];
 const TIME_SLOTS = ["09.00", "11.00", "13.00", "15.00", "17.00"];
@@ -55,6 +56,7 @@ const state = {
   user: null,
   token: null,
   selectedSlot: "09.00",
+  cart: JSON.parse(localStorage.getItem(CART_KEY) || "[]"), // [{serviceId, quantity}]
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -220,18 +222,45 @@ function logout() {
   toast("Anda telah keluar dari akun.");
 }
 
-function calculatePrice(service, zoneKey, promoCode) {
-  const visitFee = ZONES[zoneKey].visitFee;
-  const discount = String(promoCode || "").toUpperCase() === "TECH20" ? Math.round(service.price * 0.2) : 0;
-  return { servicePrice: service.price, visitFee, discount, totalAmount: service.price + visitFee - discount };
+function calculatePrice(service, zoneKey, quantity = 1, visitFeeOverride = null) {
+  const visitFee = visitFeeOverride === null ? ZONES[zoneKey].visitFee : visitFeeOverride;
+  const servicePrice = service.price * quantity;
+  return { servicePrice, visitFee, discount: 0, totalAmount: servicePrice + visitFee };
+}
+
+// Tanggal hari ini menurut zona waktu perangkat pengguna (bukan UTC),
+// dihitung ulang setiap kali form dibuka agar selalu mengikuti tanggal
+// sekarang (live update). Tanggal sebelum hari ini tidak dapat dipilih.
+function todayLocal(offsetDays = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + offsetDays);
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// Jam kunjungan yang masih tersedia pada tanggal tertentu. Untuk hari ini,
+// jam yang sudah lewat dinonaktifkan.
+function availableSlots(dateValue) {
+  if (dateValue !== todayLocal()) return TIME_SLOTS;
+  const now = new Date();
+  return TIME_SLOTS.filter((slot) => {
+    const [hour, minute] = slot.split(".").map(Number);
+    return hour > now.getHours() || (hour === now.getHours() && minute > now.getMinutes());
+  });
 }
 
 async function createBooking(service, form) {
+  if (!form.date || form.date < todayLocal()) {
+    throw new Error("Tanggal kunjungan tidak boleh sebelum hari ini.");
+  }
+  if (!availableSlots(form.date).includes(form.timeSlot)) {
+    throw new Error("Jam kunjungan tersebut sudah lewat, silakan pilih jam lain.");
+  }
   if (state.mode === "api") {
     const data = await api("/bookings", { method: "POST", body: { serviceId: service.id, ...form } });
     return data.booking;
   }
-  const price = calculatePrice(service, form.zone, form.promoCode);
+  const price = calculatePrice(service, form.zone, form.quantity || 1, form.visitFeeOverride ?? null);
   const paidAmount = form.paymentOption === "dp" ? Math.round(price.totalAmount * 0.3) : 0;
   localDb.counter += 1;
   const booking = {
@@ -247,6 +276,7 @@ async function createBooking(service, form) {
     additionalCostReason: null,
     additionalCostStatus: null,
     paidAmount,
+    paymentMethod: "QRIS",
     diagnosis: null,
     status: "Menunggu Konfirmasi",
     history: [{ status: "Menunggu Konfirmasi", note: "Pemesanan dibuat oleh buyer.", createdAt: new Date().toISOString() }],
@@ -335,6 +365,88 @@ function filteredServices() {
   });
 }
 
+/* ---------- Keranjang ---------- */
+function saveCart() {
+  localStorage.setItem(CART_KEY, JSON.stringify(state.cart));
+  renderCartButton();
+}
+function cartDetailed() {
+  return state.cart
+    .map((item) => ({ service: state.services.find((svc) => svc.id === item.serviceId), quantity: item.quantity }))
+    .filter((item) => item.service);
+}
+function renderCartButton() {
+  const badge = $("#cartCount");
+  if (badge) badge.textContent = state.cart.reduce((sum, item) => sum + item.quantity, 0);
+}
+function addToCart(serviceId) {
+  const existing = state.cart.find((item) => item.serviceId === serviceId);
+  if (existing) existing.quantity += 1;
+  else state.cart.push({ serviceId, quantity: 1 });
+  saveCart();
+  const service = state.services.find((item) => item.id === serviceId);
+  toast(`${service ? service.name : "Layanan"} ditambahkan ke keranjang.`);
+}
+function openCartModal() {
+  const items = cartDetailed();
+  const subtotal = items.reduce((sum, item) => sum + item.service.price * item.quantity, 0);
+  openModal(`
+    <div class="modal-head">
+      <div><h2>Keranjang Layanan</h2>
+      <p>Anda dapat memesan beberapa layanan sekaligus dalam satu kunjungan teknisi. Biaya kunjungan hanya dihitung satu kali.</p></div>
+      <button class="close-btn" data-close-modal type="button" aria-label="Tutup">×</button>
+    </div>
+    <div class="modal-body">
+      ${items.length ? items.map((item) => `
+        <div class="cart-row">
+          <img src="${item.service.image}" alt="${escapeHtml(item.service.name)}" class="${item.service.isLogo ? "cart-logo" : ""}">
+          <div class="cart-info">
+            <strong>${escapeHtml(item.service.name)}</strong>
+            <span>${rupiah(item.service.price)} per layanan</span>
+          </div>
+          <div class="qty-control">
+            <button type="button" data-qty="-1" data-id="${item.service.id}" aria-label="Kurangi">−</button>
+            <span>${item.quantity}</span>
+            <button type="button" data-qty="1" data-id="${item.service.id}" aria-label="Tambah">+</button>
+          </div>
+          <strong>${rupiah(item.service.price * item.quantity)}</strong>
+          <button type="button" class="btn secondary small" data-remove="${item.service.id}">Hapus</button>
+        </div>`).join("") : `<div class="empty-state">Keranjang masih kosong. Tambahkan layanan dari katalog.</div>`}
+      ${items.length ? `
+      <div class="summary-box">
+        <div class="summary-row total"><span>Subtotal layanan</span><span>${rupiah(subtotal)}</span></div>
+        <p>Biaya kunjungan dan pilihan pembayaran dihitung pada langkah berikutnya.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn secondary" data-close-modal type="button">Lanjut Belanja</button>
+        <button class="btn" id="checkoutCart" type="button">Checkout (${items.reduce((n, i) => n + i.quantity, 0)} layanan)</button>
+      </div>` : ""}
+    </div>`);
+  document.querySelectorAll("[data-close-modal]").forEach((button) =>
+    button.addEventListener("click", closeModal));
+  document.querySelectorAll("[data-qty]").forEach((button) =>
+    button.addEventListener("click", () => {
+      const item = state.cart.find((entry) => entry.serviceId === button.dataset.id);
+      if (!item) return;
+      item.quantity += Number(button.dataset.qty);
+      if (item.quantity <= 0) state.cart = state.cart.filter((entry) => entry.serviceId !== item.serviceId);
+      saveCart();
+      openCartModal();
+    }));
+  document.querySelectorAll("[data-remove]").forEach((button) =>
+    button.addEventListener("click", () => {
+      state.cart = state.cart.filter((entry) => entry.serviceId !== button.dataset.remove);
+      saveCart();
+      openCartModal();
+    }));
+  const checkout = $("#checkoutCart");
+  if (checkout) checkout.addEventListener("click", () => {
+    if (!state.user) { openAuthModal("login"); toast("Silakan masuk sebagai buyer untuk checkout."); return; }
+    if (state.user.role !== "buyer") { toast("Pemesanan hanya dapat dibuat oleh akun buyer."); return; }
+    openBookingModal(cartDetailed(), true);
+  });
+}
+
 function renderCategories() {
   $("#categoryNav").innerHTML = CATEGORIES.map((category) => {
     const count = category === "Semua Layanan"
@@ -380,6 +492,7 @@ function serviceCard(service, index) {
         <span class="star">★</span> ${String(service.rating).replace(".", ",")}
         <span class="heart">♥</span> ${customers}
       </div>
+      <button type="button" class="btn secondary small add-cart-btn" data-add-cart="${service.id}">+ Keranjang</button>
     </article>`;
 }
 
@@ -437,6 +550,8 @@ function renderHome() {
   document.querySelectorAll("[data-service]").forEach((element) => {
     element.addEventListener("click", () => openServiceModal(element.dataset.service));
   });
+  document.querySelectorAll("[data-add-cart]").forEach((button) =>
+    button.addEventListener("click", () => addToCart(button.dataset.addCart)));
 }
 
 function renderProcess() {
@@ -565,7 +680,10 @@ function bookingCard(booking, withActions = true) {
           Teknisi: ${escapeHtml(booking.technicianName || "Belum ditugaskan")} •
           Total: <strong>${rupiah(booking.totalAmount)}</strong> •
           Terbayar: ${rupiah(booking.paidAmount)} •
-          Sisa: ${rupiah(booking.remainingAmount)}</p>
+          Sisa: ${rupiah(booking.remainingAmount)}<br>
+          Pembayaran: ${booking.paymentOption === "dp"
+            ? `DP 30% via QRIS (${rupiah(booking.paidAmount)}), sisa dibayar setelah pengerjaan`
+            : "Penuh setelah pengerjaan via QRIS"}</p>
           ${booking.additionalCostStatus === "pending" ? `<p><strong>Pengajuan biaya tambahan:</strong> ${rupiah(booking.additionalCost)} - ${escapeHtml(booking.additionalCostReason || "")}</p>` : ""}
           ${booking.diagnosis ? `<p><strong>Hasil diagnosa:</strong> ${escapeHtml(booking.diagnosis)}</p>` : ""}
         </div>
@@ -761,47 +879,53 @@ function openServiceModal(serviceId) {
       </div>
       <div class="form-actions">
         <button class="btn secondary" data-close-modal type="button">Kembali</button>
+        <button class="btn secondary" id="addCartDetail" type="button">+ Keranjang</button>
         <button class="btn" id="bookNow" type="button">Pesan Layanan Ini</button>
       </div>
     </div>`);
   document.querySelectorAll("[data-close-modal]").forEach((button) =>
     button.addEventListener("click", closeModal));
+  $("#addCartDetail").addEventListener("click", () => addToCart(service.id));
   $("#bookNow").addEventListener("click", () => {
     if (!state.user) { openAuthModal("login"); toast("Silakan masuk sebagai buyer untuk membuat pemesanan."); return; }
     if (state.user.role !== "buyer") { toast("Pemesanan hanya dapat dibuat oleh akun buyer."); return; }
-    openBookingModal(service);
+    openBookingModal([{ service, quantity: 1 }]);
   });
 }
 
-function openBookingModal(service) {
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-  state.selectedSlot = "09.00";
+function openBookingModal(items, fromCart = false) {
+  // Tanggal dihitung ulang saat form dibuka (live update mengikuti hari ini).
+  // Apabila seluruh jam hari ini sudah lewat, tanggal awal bergeser ke besok.
+  const today = todayLocal();
+  const defaultDate = availableSlots(today).length ? today : todayLocal(1);
+  state.selectedSlot = availableSlots(defaultDate)[0] || "09.00";
+  const title = items.length === 1
+    ? `Pemesanan ${escapeHtml(items[0].service.name)}`
+    : `Pemesanan ${items.reduce((n, i) => n + i.quantity, 0)} Layanan`;
   openModal(`
     <div class="modal-head">
-      <div><h2>Pemesanan ${escapeHtml(service.name)}</h2>
+      <div><h2>${title}</h2>
       <p>Lengkapi jadwal dan data perangkat Anda. Admin akan memeriksa pemesanan dan menugaskan teknisi yang tersedia.</p></div>
       <button class="close-btn" data-close-modal type="button" aria-label="Tutup">×</button>
     </div>
     <div class="modal-body">
       <form id="bookingForm" class="form-grid">
-        <label class="field">Tanggal Kunjungan<input name="date" type="date" value="${tomorrow}" required></label>
+        <label class="field">Tanggal Kunjungan<input name="date" id="dateInput" type="date" value="${defaultDate}" min="${today}" required></label>
         <label class="field">Zona Lokasi
           <select name="zone" id="zoneSelect">
             ${Object.entries(ZONES).map(([key, zone]) => `<option value="${key}">${zone.label} - ${rupiah(zone.visitFee)}</option>`).join("")}
           </select>
         </label>
         <div class="field full">Jam Kunjungan
-          <div class="slot-row">${TIME_SLOTS.map((slot) =>
-            `<button type="button" class="slot-btn ${slot === state.selectedSlot ? "selected" : ""}" data-slot="${slot}">${slot} WIB</button>`).join("")}</div>
+          <div class="slot-row" id="slotRow"></div>
         </div>
         <label class="field full">Alamat Lengkap<textarea name="address" rows="2" required placeholder="Jalan, nomor rumah, kecamatan, kota"></textarea></label>
-        <label class="field">Perangkat<input name="device" required placeholder="Contoh: Laptop ASUS VivoBook 14"></label>
-        <label class="field">Kode Promo<input name="promoCode" id="promoInput" placeholder="TECH20"></label>
+        <label class="field full">Perangkat<input name="device" required placeholder="Contoh: Laptop ASUS VivoBook 14"></label>
         <label class="field full">Keluhan Perangkat<textarea name="complaint" rows="3" required placeholder="Jelaskan kendala yang dialami perangkat Anda"></textarea></label>
         <label class="field full">Pilihan Pembayaran
-          <select name="paymentOption">
-            <option value="dp">Uang muka 30%, pelunasan setelah pengerjaan</option>
-            <option value="pay_later">Pembayaran penuh setelah pengerjaan</option>
+          <select name="paymentOption" id="paymentSelect">
+            <option value="dp">Uang muka (DP) 30% via QRIS, pelunasan setelah pengerjaan</option>
+            <option value="pay_later">Pembayaran penuh setelah pengerjaan via QRIS</option>
           </select>
         </label>
         <div class="summary-box full" id="bookingSummary"></div>
@@ -815,38 +939,120 @@ function openBookingModal(service) {
   document.querySelectorAll("[data-close-modal]").forEach((button) =>
     button.addEventListener("click", closeModal));
 
-  const updateSummary = () => {
-    const price = calculatePrice(service, $("#zoneSelect").value, $("#promoInput").value);
-    $("#bookingSummary").innerHTML = `
-      <div class="summary-row"><span>Biaya layanan</span><span>${rupiah(price.servicePrice)}</span></div>
-      <div class="summary-row"><span>Biaya kunjungan</span><span>${rupiah(price.visitFee)}</span></div>
-      <div class="summary-row"><span>Potongan promo</span><span>-${rupiah(price.discount)}</span></div>
-      <div class="summary-row total"><span>Total estimasi</span><span>${rupiah(price.totalAmount)}</span></div>`;
+  const renderSlots = () => {
+    const dateValue = $("#dateInput").value;
+    const available = availableSlots(dateValue);
+    if (!available.includes(state.selectedSlot)) state.selectedSlot = available[0] || null;
+    $("#slotRow").innerHTML = TIME_SLOTS.map((slot) => {
+      const disabled = !available.includes(slot);
+      return `<button type="button" class="slot-btn ${slot === state.selectedSlot ? "selected" : ""}"
+        data-slot="${slot}" ${disabled ? "disabled" : ""}>${slot} WIB${disabled ? " (lewat)" : ""}</button>`;
+    }).join("") + (available.length ? "" :
+      `<p class="error-text">Seluruh jam kunjungan hari ini sudah lewat, silakan pilih tanggal berikutnya.</p>`);
+    document.querySelectorAll("[data-slot]").forEach((button) => {
+      button.addEventListener("click", () => {
+        state.selectedSlot = button.dataset.slot;
+        renderSlots();
+      });
+    });
   };
+
+  const updateSummary = () => {
+    const visitFee = ZONES[$("#zoneSelect").value].visitFee;
+    const servicesTotal = items.reduce((sum, item) => sum + item.service.price * item.quantity, 0);
+    const total = servicesTotal + visitFee;
+    const isDp = $("#paymentSelect").value === "dp";
+    const dpAmount = Math.round(total * 0.3);
+    $("#bookingSummary").innerHTML = `
+      ${items.map((item) => `<div class="summary-row"><span>${escapeHtml(item.service.name)}${item.quantity > 1 ? ` × ${item.quantity}` : ""}</span><span>${rupiah(item.service.price * item.quantity)}</span></div>`).join("")}
+      <div class="summary-row"><span>Biaya kunjungan (satu kali kunjungan)</span><span>${rupiah(visitFee)}</span></div>
+      <div class="summary-row total"><span>Total estimasi</span><span>${rupiah(total)}</span></div>
+      ${isDp ? `
+      <div class="summary-row dp-row"><span>Dibayar sekarang — DP 30% via QRIS</span><span>${rupiah(dpAmount)}</span></div>
+      <div class="summary-row"><span>Sisa dibayar setelah pengerjaan</span><span>${rupiah(total - dpAmount)}</span></div>`
+      : `<div class="summary-row dp-row"><span>Dibayar setelah pengerjaan via QRIS</span><span>${rupiah(total)}</span></div>`}`;
+  };
+  renderSlots();
   updateSummary();
   $("#zoneSelect").addEventListener("change", updateSummary);
-  $("#promoInput").addEventListener("input", updateSummary);
-  document.querySelectorAll("[data-slot]").forEach((button) => {
-    button.addEventListener("click", () => {
-      state.selectedSlot = button.dataset.slot;
-      document.querySelectorAll("[data-slot]").forEach((item) =>
-        item.classList.toggle("selected", item === button));
-    });
+  $("#paymentSelect").addEventListener("change", updateSummary);
+  $("#dateInput").addEventListener("change", (event) => {
+    // Live update: batas minimal selalu tanggal hari ini saat form digunakan.
+    event.target.min = todayLocal();
+    if (event.target.value < todayLocal()) {
+      event.target.value = todayLocal();
+      toast("Tanggal kunjungan tidak boleh sebelum hari ini.");
+    }
+    renderSlots();
   });
   $("#bookingForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = Object.fromEntries(new FormData(event.target));
+    if (!state.selectedSlot) {
+      $("#bookingError").textContent = "Silakan pilih tanggal dan jam kunjungan yang masih tersedia.";
+      return;
+    }
     try {
-      const booking = await createBooking(service, { ...form, timeSlot: state.selectedSlot });
+      const bookings = [];
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        // Biaya kunjungan hanya dibebankan satu kali, pada pemesanan pertama.
+        const visitFeeOverride = index === 0 ? ZONES[form.zone].visitFee : 0;
+        bookings.push(await createBooking(item.service, {
+          ...form, timeSlot: state.selectedSlot, quantity: item.quantity, visitFeeOverride,
+        }));
+      }
+      if (fromCart) { state.cart = []; saveCart(); }
       await loadBookings();
-      closeModal();
-      state.view = "dashboard";
-      renderAll();
-      toast(`Pemesanan ${booking.code} berhasil dibuat dan menunggu konfirmasi admin.`);
+      if (form.paymentOption === "dp") {
+        const dpTotal = bookings.reduce((sum, booking) => sum + booking.paidAmount, 0);
+        openQrisModal(bookings, dpTotal);
+      } else {
+        closeModal();
+        state.view = "dashboard";
+        renderAll();
+        toast(`Pemesanan ${bookings.map((b) => b.code).join(", ")} berhasil dibuat dan menunggu konfirmasi admin.`);
+      }
     } catch (error) {
       $("#bookingError").textContent = error.message;
     }
   });
+}
+
+// Halaman pembayaran QRIS setelah pemesanan dengan DP 30% dibuat.
+function openQrisModal(bookings, dpTotal) {
+  openModal(`
+    <div class="modal-head">
+      <div><h2>Pembayaran DP via QRIS</h2>
+      <p>Pemesanan Anda berhasil dibuat. Selesaikan pembayaran uang muka agar admin dapat mengonfirmasi jadwal kunjungan.</p></div>
+      <button class="close-btn" data-close-modal type="button" aria-label="Tutup">×</button>
+    </div>
+    <div class="modal-body qris-body">
+      <div class="qris-card">
+        <strong class="qris-brand">QRIS</strong>
+        <span>TechKeliling</span>
+        <img src="assets/images/qris-demo.png" alt="Kode QRIS pembayaran TechKeliling">
+        <span class="qris-amount">${rupiah(dpTotal)}</span>
+        <span>DP 30% untuk pemesanan ${bookings.map((b) => escapeHtml(b.code)).join(", ")}</span>
+      </div>
+      <p>Pindai kode QRIS di atas menggunakan aplikasi perbankan atau dompet digital Anda, lalu masukkan nominal sebesar <strong>${rupiah(dpTotal)}</strong>. Sisa pembayaran dilunasi setelah pengerjaan selesai.</p>
+      <div class="form-actions">
+        <button class="btn secondary" id="qrisLater" type="button">Bayar Nanti</button>
+        <button class="btn" id="qrisPaid" type="button">Saya Sudah Bayar</button>
+      </div>
+    </div>`);
+  const finish = (message) => {
+    closeModal();
+    state.view = "dashboard";
+    renderAll();
+    toast(message);
+  };
+  document.querySelectorAll("[data-close-modal]").forEach((button) =>
+    button.addEventListener("click", () => finish("Pemesanan menunggu konfirmasi admin.")));
+  $("#qrisLater").addEventListener("click", () =>
+    finish("Pemesanan dibuat. Selesaikan DP 30% via QRIS agar jadwal dapat dikonfirmasi admin."));
+  $("#qrisPaid").addEventListener("click", () =>
+    finish(`Pembayaran DP ${rupiah(dpTotal)} via QRIS tercatat. Pemesanan menunggu konfirmasi admin.`));
 }
 
 function openInvoice(booking) {
@@ -866,7 +1072,6 @@ function openInvoice(booking) {
       <div class="summary-box">
         <div class="summary-row"><span>Biaya layanan</span><span>${rupiah(booking.servicePrice)}</span></div>
         <div class="summary-row"><span>Biaya kunjungan</span><span>${rupiah(booking.visitFee)}</span></div>
-        <div class="summary-row"><span>Potongan promo</span><span>-${rupiah(booking.discount)}</span></div>
         <div class="summary-row"><span>Biaya tambahan disetujui</span><span>${rupiah(booking.additionalCostStatus === "approved" ? booking.additionalCost : 0)}</span></div>
         <div class="summary-row total"><span>Total</span><span>${rupiah(booking.totalAmount)}</span></div>
         <div class="summary-row"><span>Sudah dibayar</span><span>${rupiah(booking.paidAmount)}</span></div>
@@ -923,14 +1128,12 @@ async function init() {
     state.view = "home";
     renderAll();
   });
+  renderCartButton();
+  $("#cartButton").addEventListener("click", openCartModal);
   $("#searchInput").addEventListener("input", (event) => {
     state.search = event.target.value.trim().toLowerCase();
     state.view = "home";
     renderHome();
-  });
-  $("#copyPromo").addEventListener("click", async () => {
-    await navigator.clipboard.writeText("TECH20").catch(() => {});
-    toast("Kode promo TECH20 telah disalin.");
   });
 }
 

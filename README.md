@@ -62,7 +62,10 @@ Kata sandi seluruh akun: `demo123`
 - Banner hero dan tulisan **View All** hanya tampil pada kategori **Semua Layanan**.
 - Katalog Explore Services bergaya poster dengan nomor peringkat, harga, bar rating, dan panah geser.
 - Pencarian layanan dan suku cadang.
-- Detail layanan, pemesanan jadwal, biaya kunjungan per zona, promo `TECH20`, serta pilihan uang muka 30% atau pembayaran setelah pengerjaan.
+- Keranjang layanan: buyer dapat memilih lebih dari satu layanan dalam satu kunjungan, biaya kunjungan hanya dihitung satu kali.
+- Tanggal kunjungan mengikuti tanggal hari ini (live update), tanggal dan jam yang sudah lewat tidak dapat dipilih.
+- Pembayaran hanya melalui QRIS: DP 30% ditampilkan nominalnya sebelum pemesanan dan halaman QRIS muncul setelah pemesanan dibuat.
+- Detail layanan, pemesanan jadwal, biaya kunjungan per zona serta pilihan uang muka 30% atau pembayaran setelah pengerjaan.
 - Dasbor Buyer: memantau pemesanan, membatalkan, menyetujui biaya tambahan, membayar pelunasan, invoice, dan penilaian.
 - Dasbor Admin: statistik, konfirmasi pemesanan, penugasan teknisi anti-bentrok, serta pengelolaan harga layanan.
 - Dasbor Teknisi: memperbarui status pengerjaan, mencatat diagnosa, dan mengajukan biaya tambahan.
