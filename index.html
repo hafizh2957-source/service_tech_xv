@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="TechKeliling adalah layanan pemesanan teknisi komputer keliling untuk rumah dan kantor dengan jadwal fleksibel, estimasi biaya transparan, dan garansi pengerjaan.">
+  <title>TechKeliling | Layanan Servis Komputer Keliling</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <button class="brand" id="brandButton" type="button">
+        <span class="brand-mark">TK</span>
+        <span>Tech<strong>Keliling</strong></span>
+      </button>
+
+      <p class="side-label">Pilih Layanan</p>
+      <nav id="categoryNav" class="side-nav" aria-label="Kategori layanan"></nav>
+
+      <p class="side-label">Akun Saya</p>
+      <nav class="side-nav" aria-label="Menu akun">
+        <button class="side-link" data-view="tracking" type="button">Lacak Pemesanan</button>
+        <button class="side-link" data-view="dashboard" type="button">Dasbor Saya</button>
+        <button class="side-link" data-view="process" type="button">Cara Kerja</button>
+      </nav>
+
+      <section class="side-promo">
+        <strong>Potongan 20%</strong>
+        <p>Gunakan kode <b>TECH20</b> untuk pemesanan pertama Anda.</p>
+        <button id="copyPromo" type="button">Salin Kode</button>
+      </section>
+
+      <section class="demo-box">
+        <strong>Akun Demonstrasi</strong>
+        <p>Buyer: buyer@demo.id<br>Admin: admin@demo.id<br>Teknisi: teknisi@demo.id</p>
+        <p>Kata sandi: <b>demo123</b></p>
+        <p id="modeInfo" class="mode-info">Memeriksa koneksi backend...</p>
+      </section>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <label class="search-box">
+          <span aria-hidden="true">⌕</span>
+          <input id="searchInput" type="search" placeholder="Cari layanan atau suku cadang..." autocomplete="off">
+        </label>
+        <div class="location">Area layanan <strong>Jakarta dan sekitarnya</strong></div>
+        <div id="authArea"></div>
+      </header>
+
+      <div id="viewRoot"></div>
+
+      <footer class="footer">
+        <div>
+          <strong>TechKeliling</strong>
+          <p>Layanan teknis komputer profesional yang datang ke lokasi Anda, dengan proses pemesanan yang jelas dan biaya yang transparan.</p>
+        </div>
+        <div>
+          <strong>Jam Operasional</strong>
+          <p>Senin sampai Sabtu<br>09.00 sampai 18.00 WIB</p>
+        </div>
+        <div>
+          <strong>Bantuan</strong>
+          <p>WhatsApp: 0812-3456-7890<br>Email: bantuan@techkeliling.id</p>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="script.js"></script>
+</body>
+</html>
