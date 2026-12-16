@@ -1,0 +1,62 @@
+### Cek server
+GET http://localhost:3000/api/health
+
+### Daftar layanan
+GET http://localhost:3000/api/services?category=Upgrade
+
+### Masuk sebagai buyer
+POST http://localhost:3000/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "buyer@demo.id",
+  "password": "demo123"
+}
+
+### Buat pemesanan (ganti TOKEN_BUYER)
+POST http://localhost:3000/api/bookings
+Content-Type: application/json
+Authorization: Bearer TOKEN_BUYER
+
+{
+  "serviceId": "svc-windows",
+  "date": "2026-12-20",
+  "timeSlot": "09.00",
+  "address": "Jl. Contoh No. 1, Jakarta Selatan",
+  "zone": "jakarta",
+  "device": "Laptop ASUS VivoBook 14",
+  "complaint": "Windows gagal masuk ke desktop.",
+  "paymentOption": "dp"
+}
+
+### Masuk sebagai admin
+POST http://localhost:3000/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@demo.id",
+  "password": "demo123"
+}
+
+### Dasbor admin (ganti TOKEN_ADMIN)
+GET http://localhost:3000/api/admin/dashboard
+Authorization: Bearer TOKEN_ADMIN
+
+### Checkout keranjang (ganti TOKEN_BUYER)
+POST http://localhost:3000/api/bookings/cart
+Content-Type: application/json
+Authorization: Bearer TOKEN_BUYER
+
+{
+  "items": [
+    { "serviceId": "svc-ssd", "quantity": 1 },
+    { "serviceId": "svc-ram", "quantity": 1 }
+  ],
+  "date": "2026-12-20",
+  "timeSlot": "11.00",
+  "address": "Jl. Contoh No. 1, Jakarta Selatan",
+  "zone": "jakarta",
+  "device": "Laptop ASUS VivoBook 14",
+  "complaint": "Upgrade SSD dan RAM sekaligus.",
+  "paymentOption": "dp"
+}
