@@ -379,3 +379,16 @@ td input { width: 130px; border: 1.5px solid #d7dde6; border-radius: 9px; paddin
 .qris-card img { width: 230px; height: 230px; }
 .qris-amount { font-size: 26px; font-weight: 800; }
 .qris-body .form-actions { justify-content: center; }
+
+.order-items { margin-top: 12px; border-top: 1px solid #e5e7eb; }
+.order-item { padding: 12px 0; border-bottom: 1px solid #eef0f3; }
+.order-item:last-child { border-bottom: none; padding-bottom: 0; }
+.order-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.order-item-head span { color: #6b7280; font-size: 13px; }
+.order-item-head .status-badge { margin-left: auto; }
+
+.admin-price-edit { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.admin-price-edit label { font-size: 12px; font-weight: 700; color: #6b7280; display: flex; flex-direction: column; gap: 4px; }
+.admin-price-edit input { width: 100%; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
+.admin-price-edit.detail { flex-direction: row; align-items: end; margin: 14px 0 4px; }
+.admin-price-edit.detail label { flex: 1; }

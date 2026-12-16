@@ -91,6 +91,16 @@ function loadLocalDb() {
   return db;
 }
 let localDb = loadLocalDb();
+// Bersihkan riwayat status ganda berurutan dari data lama (spam penugasan).
+localDb.bookings.forEach((booking) => {
+  booking.history = (booking.history || []).filter((entry, index, all) =>
+    index === 0 || entry.status !== all[index - 1].status || entry.note !== all[index - 1].note);
+});
+localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(localDb));
+function cleanHistory(history) {
+  return (history || []).filter((entry, index, all) =>
+    index === 0 || entry.status !== all[index - 1].status || entry.note !== all[index - 1].note);
+}
 function saveLocalDb() {
   localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(localDb));
 }
@@ -318,13 +328,20 @@ async function bookingAction(action, booking, payload = {}) {
     if (action === "confirm") setLocalStatus(item, "Dikonfirmasi", "Pemesanan dikonfirmasi oleh admin.");
     if (action === "reject") setLocalStatus(item, "Ditolak", "Pemesanan ditolak oleh admin.");
     if (action === "assign") {
+      if (item.technicianId === payload.technicianId && item.status === "Teknisi Ditugaskan") {
+        throw new Error("Teknisi tersebut sudah ditugaskan pada pemesanan ini.");
+      }
       const conflict = localDb.bookings.some((other) =>
         other.id !== item.id && other.technicianId === payload.technicianId &&
         other.date === item.date && other.timeSlot === item.timeSlot &&
         !["Dibatalkan", "Ditolak", "Selesai"].includes(other.status));
       if (conflict) throw new Error("Teknisi sudah memiliki jadwal pada tanggal dan jam tersebut.");
+      const previousTechnicianId = item.technicianId;
       item.technicianId = payload.technicianId;
-      setLocalStatus(item, "Teknisi Ditugaskan", "Teknisi ditugaskan oleh admin.");
+      const technician = TECHNICIAN_SEED.find((tech) => tech.id === payload.technicianId);
+      setLocalStatus(item, "Teknisi Ditugaskan", previousTechnicianId
+        ? `Teknisi diganti menjadi ${technician ? technician.name : "teknisi lain"} oleh admin.`
+        : `Teknisi ${technician ? technician.name : ""} ditugaskan oleh admin.`);
     }
     if (action === "cancel") setLocalStatus(item, "Dibatalkan", "Dibatalkan oleh buyer.");
     if (action === "status") {
@@ -375,11 +392,33 @@ function cartDetailed() {
     .map((item) => ({ service: state.services.find((svc) => svc.id === item.serviceId), quantity: item.quantity }))
     .filter((item) => item.service);
 }
+function canBuy() {
+  // Hanya buyer (atau pengunjung yang belum masuk) yang dapat membeli.
+  // Admin dan teknisi tidak dapat memesan layanan.
+  return !state.user || state.user.role === "buyer";
+}
+function isAdmin() {
+  return state.user && state.user.role === "admin";
+}
+async function saveServicePrice(serviceId, price) {
+  if (!isAdmin()) throw new Error("Hanya admin yang dapat mengubah harga layanan.");
+  if (!Number.isFinite(price) || price <= 0) throw new Error("Harga layanan harus lebih dari Rp0.");
+  if (state.mode === "api") {
+    await api(`/admin/services/${serviceId}`, { method: "PATCH", body: { price } });
+  } else {
+    localDb.services.find((service) => service.id === serviceId).price = price;
+    saveLocalDb();
+  }
+  await loadCatalog();
+}
 function renderCartButton() {
+  const button = $("#cartButton");
+  if (button) button.style.display = canBuy() ? "" : "none";
   const badge = $("#cartCount");
   if (badge) badge.textContent = state.cart.reduce((sum, item) => sum + item.quantity, 0);
 }
 function addToCart(serviceId) {
+  if (!canBuy()) { toast("Admin dan teknisi tidak dapat membeli layanan."); return; }
   const existing = state.cart.find((item) => item.serviceId === serviceId);
   if (existing) existing.quantity += 1;
   else state.cart.push({ serviceId, quantity: 1 });
@@ -388,6 +427,7 @@ function addToCart(serviceId) {
   toast(`${service ? service.name : "Layanan"} ditambahkan ke keranjang.`);
 }
 function openCartModal() {
+  if (!canBuy()) { toast("Admin dan teknisi tidak dapat membeli layanan."); return; }
   const items = cartDetailed();
   const subtotal = items.reduce((sum, item) => sum + item.service.price * item.quantity, 0);
   openModal(`
@@ -492,7 +532,15 @@ function serviceCard(service, index) {
         <span class="star">★</span> ${String(service.rating).replace(".", ",")}
         <span class="heart">♥</span> ${customers}
       </div>
-      <button type="button" class="btn secondary small add-cart-btn" data-add-cart="${service.id}">+ Keranjang</button>
+      ${isAdmin() ? `
+      <div class="admin-price-edit">
+        <label>Harga layanan (Rp)
+          <input type="number" min="1000" step="1000" value="${service.price}" id="price-${service.id}">
+        </label>
+        <button type="button" class="btn small add-cart-btn" data-save-price="${service.id}">Simpan Harga</button>
+      </div>` : canBuy()
+        ? `<button type="button" class="btn secondary small add-cart-btn" data-add-cart="${service.id}">+ Keranjang</button>`
+        : ""}
     </article>`;
 }
 
@@ -552,6 +600,19 @@ function renderHome() {
   });
   document.querySelectorAll("[data-add-cart]").forEach((button) =>
     button.addEventListener("click", () => addToCart(button.dataset.addCart)));
+  document.querySelectorAll("[data-save-price]").forEach((button) =>
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const price = Number(document.querySelector(`#price-${button.dataset.savePrice}`).value);
+        await saveServicePrice(button.dataset.savePrice, price);
+        renderHome();
+        toast("Harga layanan berhasil diperbarui.");
+      } catch (error) {
+        toast(error.message);
+        button.disabled = false;
+      }
+    }));
 }
 
 function renderProcess() {
@@ -650,7 +711,8 @@ function bookingActions(booking) {
     if (["Dikonfirmasi", "Teknisi Ditugaskan"].includes(booking.status)) {
       actions.push(`<select id="tech-${booking.id}">${state.technicians.map((tech) =>
         `<option value="${tech.id}" ${booking.technicianId === tech.id ? "selected" : ""}>${escapeHtml(tech.name)}</option>`).join("")}</select>`);
-      actions.push(`<button class="btn small" data-action="assign" data-id="${booking.id}">Tugaskan Teknisi</button>`);
+      const alreadyAssigned = booking.status === "Teknisi Ditugaskan" && booking.technicianId;
+      actions.push(`<button class="btn small" data-action="assign" data-id="${booking.id}" ${alreadyAssigned ? "disabled" : ""}>${alreadyAssigned ? "Ganti Teknisi" : "Tugaskan Teknisi"}</button>`);
     }
   }
   if (state.user.role === "technician") {
@@ -689,9 +751,65 @@ function bookingCard(booking, withActions = true) {
         </div>
         <span class="status-badge ${statusClass(booking.status)}">${escapeHtml(booking.status)}</span>
       </div>
-      ${booking.history?.length ? `<ul class="timeline">${booking.history.map((item) =>
+      ${cleanHistory(booking.history).length ? `<ul class="timeline">${cleanHistory(booking.history).map((item) =>
         `<li><span><strong>${escapeHtml(item.status)}</strong>${item.note ? ` - ${escapeHtml(item.note)}` : ""}</span></li>`).join("")}</ul>` : ""}
       ${withActions ? bookingActions(booking) : ""}
+    </article>`;
+}
+
+// Mengelompokkan pemesanan per order (satu checkout). Pemesanan lama yang
+// belum memiliki orderId dikelompokkan dari buyer, jadwal, alamat, dan
+// waktu pembuatan yang sama agar tetap tampil sebagai satu order.
+function groupOrders(bookings) {
+  const groups = new Map();
+  for (const booking of bookings) {
+    const key = booking.orderId ||
+      [booking.buyerId, booking.date, booking.timeSlot, booking.address,
+       String(booking.createdAt || "").slice(0, 16)].join("|");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(booking);
+  }
+  return [...groups.values()];
+}
+
+// Satu kartu order: satu buyer dengan seluruh layanannya. Status dan
+// tindakan (konfirmasi, penugasan teknisi, invoice) tetap per layanan.
+function orderCard(group) {
+  const first = group[0];
+  const total = group.reduce((sum, b) => sum + b.totalAmount, 0);
+  const paid = group.reduce((sum, b) => sum + b.paidAmount, 0);
+  const remaining = Math.max(0, total - paid);
+  const serviceCount = group.reduce((sum, b) => sum + (b.quantity || 1), 0);
+  return `
+    <article class="booking-card order-card">
+      <div class="booking-top">
+        <div>
+          <h3>${escapeHtml(first.buyerName || "Buyer")} <small>(${group.map((b) => escapeHtml(b.code)).join(", ")})</small></h3>
+          <p>${escapeHtml(first.date)} pukul ${escapeHtml(first.timeSlot)} WIB • ${escapeHtml(first.address)}<br>
+          Perangkat: ${escapeHtml(first.device)} • Keluhan: ${escapeHtml(first.complaint)}<br>
+          ${serviceCount} layanan dalam satu kunjungan • Total: <strong>${rupiah(total)}</strong> •
+          Terbayar: ${rupiah(paid)} • Sisa: ${rupiah(remaining)}<br>
+          Pembayaran: ${first.paymentOption === "dp"
+            ? `DP 30% via QRIS (${rupiah(paid)}), sisa dibayar setelah pengerjaan`
+            : "Penuh setelah pengerjaan via QRIS"}</p>
+        </div>
+        <span class="status-badge">${serviceCount} layanan</span>
+      </div>
+      <div class="order-items">
+        ${group.map((booking) => `
+        <div class="order-item">
+          <div class="order-item-head">
+            <strong>${escapeHtml(booking.serviceName)}${booking.quantity > 1 ? ` × ${booking.quantity}` : ""}</strong>
+            <span>${escapeHtml(booking.code)} • ${rupiah(booking.totalAmount)} • Teknisi: ${escapeHtml(booking.technicianName || "Belum ditugaskan")}</span>
+            <span class="status-badge ${statusClass(booking.status)}">${escapeHtml(booking.status)}</span>
+          </div>
+          ${booking.additionalCostStatus === "pending" ? `<p><strong>Pengajuan biaya tambahan:</strong> ${rupiah(booking.additionalCost)} - ${escapeHtml(booking.additionalCostReason || "")}</p>` : ""}
+          ${booking.diagnosis ? `<p><strong>Hasil diagnosa:</strong> ${escapeHtml(booking.diagnosis)}</p>` : ""}
+          ${cleanHistory(booking.history).length ? `<ul class="timeline">${cleanHistory(booking.history).map((item) =>
+            `<li><span><strong>${escapeHtml(item.status)}</strong>${item.note ? ` - ${escapeHtml(item.note)}` : ""}</span></li>`).join("")}</ul>` : ""}
+          ${bookingActions(booking)}
+        </div>`).join("")}
+      </div>
     </article>`;
 }
 
@@ -712,7 +830,7 @@ async function renderDashboard() {
   const active = bookings.filter((b) => !["Selesai", "Dibatalkan", "Ditolak"].includes(b.status)).length;
   const guides = {
     buyer: ["Buat pemesanan dari katalog layanan.", "Pantau status dan teknisi yang ditugaskan.", "Setujui atau tolak biaya tambahan apabila diajukan.", "Bayar pelunasan, unduh invoice, dan beri penilaian setelah selesai."],
-    admin: ["Periksa pemesanan yang menunggu konfirmasi.", "Konfirmasi atau tolak pemesanan yang masuk.", "Tugaskan teknisi yang jadwalnya tidak bentrok.", "Pantau statistik serta kelola harga dan status aktif layanan."],
+    admin: ["Periksa pemesanan yang menunggu konfirmasi.", "Konfirmasi atau tolak pemesanan yang masuk.", "Tugaskan teknisi yang jadwalnya tidak bentrok.", "Ubah harga langsung dari kartu layanan di katalog."],
     technician: ["Lihat tugas yang ditugaskan kepada Anda.", "Perbarui status pengerjaan secara berurutan.", "Catat hasil diagnosa pada perangkat pelanggan.", "Ajukan biaya tambahan hanya dengan alasan yang jelas."],
   };
   const titles = { buyer: "Dasbor Buyer", admin: "Dasbor Admin", technician: "Dasbor Teknisi" };
@@ -732,29 +850,31 @@ async function renderDashboard() {
       <h3>Cara Menggunakan Dasbor Ini</h3>
       <ol>${guides[state.user.role].map((item) => `<li>${item}</li>`).join("")}</ol>
     </section>
-    ${state.user.role === "admin" ? `
-      <h3>Pengelolaan Layanan</h3>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Layanan</th><th>Kategori</th><th>Harga</th><th>Status</th><th>Tindakan</th></tr></thead>
-        <tbody>${state.services.map((service) => `
-          <tr>
-            <td>${escapeHtml(service.name)}</td><td>${escapeHtml(service.category)}</td>
-            <td><input type="number" min="0" step="1000" value="${service.price}" id="price-${service.id}"></td>
-            <td>${service.active ? "Aktif" : "Nonaktif"}</td>
-            <td><button class="btn secondary small" data-action="save-price" data-id="${service.id}">Simpan Harga</button></td>
-          </tr>`).join("")}</tbody>
-      </table></div>` : ""}
     <h3>Daftar Pemesanan</h3>
     <section class="booking-list">
-      ${bookings.length ? bookings.map((booking) => bookingCard(booking)).join("") :
-        `<div class="empty-state">Belum ada pemesanan pada akun ini.</div>`}
+      ${bookings.length
+        ? (state.user.role === "technician"
+            ? bookings.map((booking) => bookingCard(booking)).join("")
+            : groupOrders(bookings).map(orderCard).join(""))
+        : `<div class="empty-state">Belum ada pemesanan pada akun ini.</div>`}
     </section>`;
   bindBookingActions();
 }
 
 function bindBookingActions() {
+  document.querySelectorAll('select[id^="tech-"]').forEach((select) => {
+    const bookingId = select.id.slice(5);
+    const booking = state.bookings.find((item) => item.id === bookingId);
+    const button = document.querySelector(`[data-action="assign"][data-id="${bookingId}"]`);
+    if (!booking || !button) return;
+    select.addEventListener("change", () => {
+      button.disabled = select.value === booking.technicianId;
+    });
+  });
   document.querySelectorAll("[data-action]").forEach((button) => {
     button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      button.disabled = true; // cegah klik ganda / spam tindakan yang sama
       const booking = state.bookings.find((item) => item.id === button.dataset.id);
       try {
         if (button.dataset.action === "save-price") {
@@ -800,6 +920,7 @@ function bindBookingActions() {
         if (state.view === "tracking") renderTracking();
       } catch (error) {
         toast(error.message);
+        button.disabled = false;
       }
     });
   });
@@ -877,16 +998,39 @@ function openServiceModal(serviceId) {
         <div class="summary-row total"><span>Harga mulai</span><span>${rupiah(service.price)}</span></div>
         <p>Biaya kunjungan dihitung berdasarkan zona lokasi Anda dan ditampilkan secara transparan sebelum pemesanan dikonfirmasi.</p>
       </div>
+      ${isAdmin() ? `
+      <div class="admin-price-edit detail">
+        <label>Harga layanan (Rp)
+          <input type="number" min="1000" step="1000" value="${service.price}" id="detailPrice">
+        </label>
+        <button class="btn" id="savePriceDetail" type="button">Simpan Harga</button>
+      </div>` : ""}
       <div class="form-actions">
         <button class="btn secondary" data-close-modal type="button">Kembali</button>
+        ${canBuy() ? `
         <button class="btn secondary" id="addCartDetail" type="button">+ Keranjang</button>
-        <button class="btn" id="bookNow" type="button">Pesan Layanan Ini</button>
+        <button class="btn" id="bookNow" type="button">Pesan Layanan Ini</button>` : ""}
       </div>
     </div>`);
   document.querySelectorAll("[data-close-modal]").forEach((button) =>
     button.addEventListener("click", closeModal));
-  $("#addCartDetail").addEventListener("click", () => addToCart(service.id));
-  $("#bookNow").addEventListener("click", () => {
+  const savePriceButton = $("#savePriceDetail");
+  if (savePriceButton) savePriceButton.addEventListener("click", async () => {
+    savePriceButton.disabled = true;
+    try {
+      await saveServicePrice(service.id, Number($("#detailPrice").value));
+      closeModal();
+      renderAll();
+      toast("Harga layanan berhasil diperbarui.");
+    } catch (error) {
+      toast(error.message);
+      savePriceButton.disabled = false;
+    }
+  });
+  const addCartButton = $("#addCartDetail");
+  if (addCartButton) addCartButton.addEventListener("click", () => addToCart(service.id));
+  const bookButton = $("#bookNow");
+  if (bookButton) bookButton.addEventListener("click", () => {
     if (!state.user) { openAuthModal("login"); toast("Silakan masuk sebagai buyer untuk membuat pemesanan."); return; }
     if (state.user.role !== "buyer") { toast("Pemesanan hanya dapat dibuat oleh akun buyer."); return; }
     openBookingModal([{ service, quantity: 1 }]);
@@ -993,14 +1137,33 @@ function openBookingModal(items, fromCart = false) {
       return;
     }
     try {
-      const bookings = [];
-      for (let index = 0; index < items.length; index += 1) {
-        const item = items[index];
-        // Biaya kunjungan hanya dibebankan satu kali, pada pemesanan pertama.
-        const visitFeeOverride = index === 0 ? ZONES[form.zone].visitFee : 0;
-        bookings.push(await createBooking(item.service, {
-          ...form, timeSlot: state.selectedSlot, quantity: item.quantity, visitFeeOverride,
-        }));
+      // Satu checkout = satu order, walaupun berisi beberapa layanan.
+      form.orderId = crypto.randomUUID();
+      let bookings;
+      if (state.mode === "api") {
+        // Satu permintaan checkout keranjang ke backend. Server menghitung
+        // harga dan membebankan biaya kunjungan satu kali untuk seluruh
+        // layanan, sama seperti ringkasan yang dilihat buyer.
+        const data = await api("/bookings/cart", {
+          method: "POST",
+          body: {
+            items: items.map((item) => ({ serviceId: item.service.id, quantity: item.quantity })),
+            ...form,
+            timeSlot: state.selectedSlot,
+          },
+        });
+        bookings = data.bookings;
+      } else {
+        bookings = [];
+        for (let index = 0; index < items.length; index += 1) {
+          const item = items[index];
+          // Mode lokal: biaya kunjungan hanya dibebankan satu kali,
+          // pada pemesanan pertama.
+          const visitFeeOverride = index === 0 ? ZONES[form.zone].visitFee : 0;
+          bookings.push(await createBooking(item.service, {
+            ...form, timeSlot: state.selectedSlot, quantity: item.quantity, visitFeeOverride,
+          }));
+        }
       }
       if (fromCart) { state.cart = []; saveCart(); }
       await loadBookings();
@@ -1088,6 +1251,7 @@ function openInvoice(booking) {
 
 /* ---------- Inisialisasi ---------- */
 function renderAll() {
+  renderCartButton();
   renderCategories();
   renderAuth();
   if (state.view === "home") renderHome();
