@@ -332,7 +332,8 @@ async function bookingAction(action, booking, payload = {}) {
         throw new Error("Teknisi tersebut sudah ditugaskan pada pemesanan ini.");
       }
       const conflict = localDb.bookings.some((other) =>
-        other.id !== item.id && other.technicianId === payload.technicianId &&
+        other.id !== item.id && other.orderId !== item.orderId &&
+        other.technicianId === payload.technicianId &&
         other.date === item.date && other.timeSlot === item.timeSlot &&
         !["Dibatalkan", "Ditolak", "Selesai"].includes(other.status));
       if (conflict) throw new Error("Teknisi sudah memiliki jadwal pada tanggal dan jam tersebut.");
@@ -652,12 +653,12 @@ function renderTracking() {
   $("#viewRoot").innerHTML = `
     <div class="dashboard-head">
       <h2>Lacak Pemesanan</h2>
-      <p>Masuk ke akun Anda, kemudian masukkan kode booking untuk melihat status pengerjaan terkini.</p>
+      <p>Masuk ke akun Anda, kemudian masukkan ID pesanan untuk melihat status pengerjaan terkini.</p>
     </div>
     <form id="trackingForm" class="booking-card">
       <div class="form-grid">
-        <label class="field">Kode Booking
-          <input name="code" placeholder="Contoh: TK-2026-001" required>
+        <label class="field">ID Pesanan
+          <input name="code" placeholder="Contoh: ORD-2026-001" required>
         </label>
         <div class="field"><span>&nbsp;</span><button class="btn" type="submit">Lacak Status</button></div>
       </div>
@@ -669,11 +670,10 @@ function renderTracking() {
     const code = new FormData(event.target).get("code").trim().toUpperCase();
     if (!state.user) { openAuthModal("login"); return; }
     await loadBookings();
-    const booking = state.bookings.find((item) => item.code === code);
-    $("#trackingResult").innerHTML = booking
-      ? bookingCard(booking, false)
-      : "";
-    $("#trackingError").textContent = booking ? "" : "Kode booking tidak ditemukan pada akun Anda.";
+    const group = groupOrders(state.bookings).find((items) =>
+      orderCodeOf(items) === code || items.some((item) => item.code === code));
+    $("#trackingResult").innerHTML = group ? orderCard(group) : "";
+    $("#trackingError").textContent = group ? "" : "ID pesanan tidak ditemukan pada akun Anda.";
     bindBookingActions();
   });
 }
@@ -703,18 +703,8 @@ function bookingActions(booking) {
       actions.push(`<button class="btn secondary small" data-action="review" data-id="${booking.id}">Beri Penilaian</button>`);
     }
   }
-  if (state.user.role === "admin") {
-    if (booking.status === "Menunggu Konfirmasi") {
-      actions.push(`<button class="btn small" data-action="confirm" data-id="${booking.id}">Konfirmasi</button>`);
-      actions.push(`<button class="btn secondary small" data-action="reject" data-id="${booking.id}">Tolak</button>`);
-    }
-    if (["Dikonfirmasi", "Teknisi Ditugaskan"].includes(booking.status)) {
-      actions.push(`<select id="tech-${booking.id}">${state.technicians.map((tech) =>
-        `<option value="${tech.id}" ${booking.technicianId === tech.id ? "selected" : ""}>${escapeHtml(tech.name)}</option>`).join("")}</select>`);
-      const alreadyAssigned = booking.status === "Teknisi Ditugaskan" && booking.technicianId;
-      actions.push(`<button class="btn small" data-action="assign" data-id="${booking.id}" ${alreadyAssigned ? "disabled" : ""}>${alreadyAssigned ? "Ganti Teknisi" : "Tugaskan Teknisi"}</button>`);
-    }
-  }
+  // Admin bertindak per ID pesanan (konfirmasi dan penugasan teknisi
+  // berlaku untuk seluruh layanan dalam pesanan), lihat openOrderModal.
   if (state.user.role === "technician") {
     const next = {
       "Teknisi Ditugaskan": "Dalam Perjalanan",
@@ -784,7 +774,7 @@ function orderCard(group) {
     <article class="booking-card order-card">
       <div class="booking-top">
         <div>
-          <h3>${escapeHtml(first.buyerName || "Buyer")} <small>(${group.map((b) => escapeHtml(b.code)).join(", ")})</small></h3>
+          <h3>${escapeHtml(orderCodeOf(group))} <small>(${escapeHtml(first.buyerName || "Buyer")})</small></h3>
           <p>${escapeHtml(first.date)} pukul ${escapeHtml(first.timeSlot)} WIB • ${escapeHtml(first.address)}<br>
           Perangkat: ${escapeHtml(first.device)} • Keluhan: ${escapeHtml(first.complaint)}<br>
           ${serviceCount} layanan dalam satu kunjungan • Total: <strong>${rupiah(total)}</strong> •
@@ -813,6 +803,124 @@ function orderCard(group) {
     </article>`;
 }
 
+function orderCodeOf(group) {
+  return group[0].orderCode || group[0].code;
+}
+function orderTotals(group) {
+  const total = group.reduce((sum, b) => sum + b.totalAmount, 0);
+  const paid = group.reduce((sum, b) => sum + b.paidAmount, 0);
+  return {
+    total, paid, remaining: Math.max(0, total - paid),
+    serviceCount: group.reduce((sum, b) => sum + (b.quantity || 1), 0),
+  };
+}
+function orderStatusLabel(group) {
+  const statuses = [...new Set(group.map((b) => b.status))];
+  return statuses.length === 1 ? statuses[0] : `${statuses.length} status berbeda`;
+}
+
+// Baris ringkas satu ID pesanan di dasbor. Detail lengkap baru tampil
+// setelah baris ini diklik, agar daftar pesanan tetap rapi.
+function orderRow(group, index) {
+  const first = group[0];
+  const { total, serviceCount } = orderTotals(group);
+  const technicianName = group.find((b) => b.technicianName)?.technicianName;
+  return `
+    <button type="button" class="order-row" data-order-index="${index}">
+      <span class="order-row-main">
+        <strong>${escapeHtml(orderCodeOf(group))}</strong>
+        <span>${escapeHtml(first.buyerName || "Buyer")} • ${escapeHtml(first.date)} pukul ${escapeHtml(first.timeSlot)} WIB</span>
+      </span>
+      <span class="order-row-meta">${serviceCount} layanan${technicianName ? ` • Teknisi: ${escapeHtml(technicianName)}` : ""}</span>
+      <span class="order-row-total">${rupiah(total)}</span>
+      <span class="status-badge ${statusClass(orderStatusLabel(group))}">${escapeHtml(orderStatusLabel(group))}</span>
+      <span class="order-row-arrow">Lihat Detail ›</span>
+    </button>`;
+}
+
+// Tindakan admin untuk satu ID pesanan: berlaku ke seluruh layanannya.
+async function orderAction(action, group, payload = {}) {
+  const eligible = group.filter((booking) =>
+    action === "assign"
+      ? ["Dikonfirmasi", "Teknisi Ditugaskan"].includes(booking.status)
+      : booking.status === "Menunggu Konfirmasi");
+  if (!eligible.length) throw new Error("Tidak ada layanan yang dapat diproses pada pesanan ini.");
+  if (action === "assign" && eligible.every((b) => b.technicianId === payload.technicianId)) {
+    throw new Error("Teknisi tersebut sudah ditugaskan pada pesanan ini.");
+  }
+  for (const booking of eligible) {
+    if (action === "assign" && booking.technicianId === payload.technicianId) continue;
+    await bookingAction(action, booking, payload);
+  }
+}
+
+function openOrderModal(group) {
+  const first = group[0];
+  const waiting = group.some((b) => b.status === "Menunggu Konfirmasi");
+  const assignable = group.some((b) => ["Dikonfirmasi", "Teknisi Ditugaskan"].includes(b.status));
+  const currentTechnicianId = group.find((b) => b.technicianId)?.technicianId || state.technicians[0]?.id;
+  const allAssignedToCurrent = assignable &&
+    group.filter((b) => ["Dikonfirmasi", "Teknisi Ditugaskan"].includes(b.status))
+      .every((b) => b.technicianId === currentTechnicianId);
+  openModal(`
+    <div class="modal-head">
+      <div><h2>Pesanan ${escapeHtml(orderCodeOf(group))}</h2>
+      <p>${escapeHtml(first.buyerName || "Buyer")} • ${escapeHtml(first.date)} pukul ${escapeHtml(first.timeSlot)} WIB • ${escapeHtml(first.address)}</p></div>
+      <button class="close-btn" data-close-modal type="button" aria-label="Tutup">×</button>
+    </div>
+    <div class="modal-body">
+      ${isAdmin() && (waiting || assignable) ? `
+      <div class="order-admin-actions">
+        ${waiting ? `
+          <button class="btn" id="orderConfirm" type="button">Konfirmasi Pesanan</button>
+          <button class="btn secondary" id="orderReject" type="button">Tolak Pesanan</button>` : ""}
+        ${assignable ? `
+          <select id="orderTechnician">${state.technicians.map((tech) =>
+            `<option value="${tech.id}" ${currentTechnicianId === tech.id ? "selected" : ""}>${escapeHtml(tech.name)}</option>`).join("")}</select>
+          <button class="btn" id="orderAssign" type="button" ${allAssignedToCurrent ? "disabled" : ""}>${allAssignedToCurrent ? "Ganti Teknisi" : "Tugaskan Teknisi"}</button>
+          <span class="order-admin-note">Satu teknisi menangani seluruh layanan dalam pesanan ini.</span>` : ""}
+      </div>` : ""}
+      ${orderCard(group)}
+    </div>`);
+  document.querySelectorAll("[data-close-modal]").forEach((button) =>
+    button.addEventListener("click", closeModal));
+  bindBookingActions();
+  const refresh = async (message) => {
+    await loadBookings();
+    const fresh = groupOrders(state.bookings).find((items) =>
+      items.some((item) => item.id === first.id));
+    if (state.view === "dashboard") renderDashboard();
+    if (fresh) openOrderModal(fresh);
+    toast(message);
+  };
+  const wire = (selector, action, message, getPayload) => {
+    const button = $(selector);
+    if (!button) return;
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        await orderAction(action, group, getPayload ? getPayload() : {});
+        await refresh(message);
+      } catch (error) {
+        toast(error.message);
+        button.disabled = false;
+      }
+    });
+  };
+  wire("#orderConfirm", "confirm", "Pesanan dikonfirmasi.");
+  wire("#orderReject", "reject", "Pesanan ditolak.");
+  wire("#orderAssign", "assign", "Teknisi ditugaskan untuk seluruh layanan dalam pesanan ini.",
+    () => ({ technicianId: $("#orderTechnician").value }));
+  const technicianSelect = $("#orderTechnician");
+  const assignButton = $("#orderAssign");
+  if (technicianSelect && assignButton) {
+    technicianSelect.addEventListener("change", () => {
+      assignButton.disabled = technicianSelect.value === currentTechnicianId && allAssignedToCurrent;
+    });
+  }
+}
+
 async function renderDashboard() {
   if (!state.user) {
     $("#viewRoot").innerHTML = `
@@ -826,6 +934,7 @@ async function renderDashboard() {
   }
   await loadBookings();
   const bookings = state.bookings;
+  const orders = groupOrders(bookings);
   const revenue = bookings.reduce((sum, booking) => sum + booking.paidAmount, 0);
   const active = bookings.filter((b) => !["Selesai", "Dibatalkan", "Ditolak"].includes(b.status)).length;
   const guides = {
@@ -841,7 +950,7 @@ async function renderDashboard() {
       <p>Selamat datang, ${escapeHtml(state.user.name)}. Berikut ringkasan aktivitas Anda di TechKeliling.</p>
     </div>
     <section class="stats-grid">
-      <div class="stat-card"><span>Total Pemesanan</span><strong>${bookings.length}</strong></div>
+      <div class="stat-card"><span>${state.user.role === "technician" ? "Total Tugas" : "Total Pesanan"}</span><strong>${state.user.role === "technician" ? bookings.length : orders.length}</strong></div>
       <div class="stat-card"><span>Pemesanan Aktif</span><strong>${active}</strong></div>
       <div class="stat-card"><span>Selesai</span><strong>${bookings.filter((b) => b.status === "Selesai").length}</strong></div>
       <div class="stat-card"><span>${state.user.role === "admin" ? "Pendapatan Terbayar" : "Total Terbayar"}</span><strong>${rupiah(revenue)}</strong></div>
@@ -850,14 +959,16 @@ async function renderDashboard() {
       <h3>Cara Menggunakan Dasbor Ini</h3>
       <ol>${guides[state.user.role].map((item) => `<li>${item}</li>`).join("")}</ol>
     </section>
-    <h3>Daftar Pemesanan</h3>
+    <h3>Daftar Pesanan</h3>
     <section class="booking-list">
       ${bookings.length
         ? (state.user.role === "technician"
             ? bookings.map((booking) => bookingCard(booking)).join("")
-            : groupOrders(bookings).map(orderCard).join(""))
-        : `<div class="empty-state">Belum ada pemesanan pada akun ini.</div>`}
+            : orders.map(orderRow).join(""))
+        : `<div class="empty-state">Belum ada pesanan pada akun ini.</div>`}
     </section>`;
+  document.querySelectorAll("[data-order-index]").forEach((row) =>
+    row.addEventListener("click", () => openOrderModal(orders[Number(row.dataset.orderIndex)])));
   bindBookingActions();
 }
 
@@ -1137,8 +1248,13 @@ function openBookingModal(items, fromCart = false) {
       return;
     }
     try {
-      // Satu checkout = satu order, walaupun berisi beberapa layanan.
+      // Satu checkout = satu ID pesanan, walaupun berisi beberapa layanan.
       form.orderId = crypto.randomUUID();
+      if (state.mode === "local") {
+        localDb.orderCounter = (localDb.orderCounter || 0) + 1;
+        form.orderCode = `ORD-${new Date().getFullYear()}-${String(localDb.orderCounter).padStart(3, "0")}`;
+        saveLocalDb();
+      }
       let bookings;
       if (state.mode === "api") {
         // Satu permintaan checkout keranjang ke backend. Server menghitung
@@ -1174,7 +1290,7 @@ function openBookingModal(items, fromCart = false) {
         closeModal();
         state.view = "dashboard";
         renderAll();
-        toast(`Pemesanan ${bookings.map((b) => b.code).join(", ")} berhasil dibuat dan menunggu konfirmasi admin.`);
+        toast(`Pesanan ${bookings[0].orderCode || bookings[0].code} berhasil dibuat dan menunggu konfirmasi admin.`);
       }
     } catch (error) {
       $("#bookingError").textContent = error.message;
@@ -1196,7 +1312,7 @@ function openQrisModal(bookings, dpTotal) {
         <span>TechKeliling</span>
         <img src="assets/images/qris-demo.png" alt="Kode QRIS pembayaran TechKeliling">
         <span class="qris-amount">${rupiah(dpTotal)}</span>
-        <span>DP 30% untuk pemesanan ${bookings.map((b) => escapeHtml(b.code)).join(", ")}</span>
+        <span>DP 30% untuk pesanan ${escapeHtml(bookings[0].orderCode || bookings[0].code)}</span>
       </div>
       <p>Pindai kode QRIS di atas menggunakan aplikasi perbankan atau dompet digital Anda, lalu masukkan nominal sebesar <strong>${rupiah(dpTotal)}</strong>. Sisa pembayaran dilunasi setelah pengerjaan selesai.</p>
       <div class="form-actions">
